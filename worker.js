@@ -12,10 +12,19 @@ const TABLES = [
   "CREATE TABLE IF NOT EXISTS scores (day INTEGER NOT NULL, id TEXT NOT NULL, sort INTEGER NOT NULL, y INTEGER NOT NULL, p TEXT NOT NULL, l INTEGER NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY (day, id))",
   "CREATE INDEX IF NOT EXISTS by_sort ON scores (day, sort, id)",
   "CREATE TABLE IF NOT EXISTS flags (q TEXT PRIMARY KEY, n INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS votes (q TEXT NOT NULL, id TEXT NOT NULL, v INTEGER NOT NULL, c INTEGER NOT NULL, PRIMARY KEY (q, id))",
+  "CREATE INDEX IF NOT EXISTS votes_by ON votes (id)",
+  "CREATE TABLE IF NOT EXISTS tally (q TEXT PRIMARY KEY, u INTEGER NOT NULL, d INTEGER NOT NULL, c INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS ideas (n INTEGER PRIMARY KEY, day INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, what TEXT NOT NULL, answer TEXT NOT NULL, year TEXT NOT NULL, more TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS ideas_by ON ideas (id, day)",
   "CREATE TABLE IF NOT EXISTS reports (id TEXT NOT NULL, slug TEXT NOT NULL, PRIMARY KEY (id, slug))"
 ];
 let made = null;
 const tables = (db) => made || (made = db.batch(TABLES.map((x) => db.prepare(x))).catch((e) => { made = null; throw e; }));
+
+/* Counts are kept added up, one row a question, so opening the list does not read every vote. They are held for a minute. */
+const count = (db, q) => db.prepare('INSERT OR REPLACE INTO tally (q, u, d, c) SELECT ?1, COALESCE(SUM(v = 1), 0), COALESCE(SUM(v = -1), 0), COALESCE(SUM(c), 0) FROM votes WHERE q = ?1').bind(q);
+let counts = null, countsAt = 0;
 
 const api = async (what, req, env) => {
   if (req.method !== 'POST') return J({ ok: false }, 405);
@@ -48,7 +57,17 @@ const api = async (what, req, env) => {
   }
   if (what === 'flag') { if (typeof a.q !== 'string' || !/^[a-z0-9-]{2,40}\/[a-z0-9]{1,6}$/.test(a.q)) return J({ ok: false }, 400); await db.prepare('INSERT INTO flags (q, n) VALUES (?, 1) ON CONFLICT (q) DO UPDATE SET n = n + 1').bind(a.q).run(); return J({ ok: true }); }
   if (what === 'report') { const c = E.checkName(a.name); if (!c.ok) return J({ ok: false }); await db.prepare('INSERT OR IGNORE INTO reports (id, slug) VALUES (?, ?)').bind(id, c.key).run(); const k = await db.prepare('SELECT COUNT(*) AS n FROM reports WHERE slug = ?').bind(c.key).first(); if (k.n >= 5) await db.prepare('UPDATE players SET hidden = 1 WHERE slug = ?').bind(c.key).run(); return J({ ok: true }); }
-  if (what === 'forget') { await db.batch([db.prepare('DELETE FROM scores WHERE id = ?').bind(id), db.prepare('DELETE FROM reports WHERE id = ?').bind(id), db.prepare('DELETE FROM players WHERE id = ?').bind(id)]); return J({ ok: true }); }
+  if (what === 'vote') {
+    if (typeof a.q !== 'string' || !/^[a-z0-9-]{2,40}\/[0-9]{1,4}$/.test(a.q) || !int(a.v, -1, 1) || !int(a.c, 0, 1)) return J({ ok: false }, 400);
+    await db.batch([a.v || a.c ? db.prepare('INSERT OR REPLACE INTO votes (q, id, v, c) VALUES (?, ?, ?, ?)').bind(a.q, id, a.v, a.c) : db.prepare('DELETE FROM votes WHERE q = ? AND id = ?').bind(a.q, id), count(db, a.q)]); countsAt = 0; return J({ ok: true });
+  }
+  if (what === 'votes') { if (!counts || Date.now() - countsAt > 60000) { counts = (await db.prepare('SELECT q, u, d, c FROM tally WHERE u + d + c > 0').all()).results.map((x) => [x.q, [x.u, x.d, x.c]]); countsAt = Date.now(); } return J({ ok: true, rows: counts }); }
+  if (what === 'suggest') {
+    const t = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n) : '', o = [t(a.what, 140), t(a.right, 60), t(a.when, 60), t(a.more, 280)]; if (!['scene', 'question'].includes(a.kind) || !o[0]) return J({ ok: false, drop: true });
+    const n = await db.prepare('SELECT COUNT(*) AS n FROM ideas WHERE id = ? AND day = ?').bind(id, today()).first(); if (n.n >= 10) return J({ ok: false, drop: true });
+    await db.prepare('INSERT INTO ideas (day, id, kind, what, answer, year, more) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(today(), id, a.kind, ...o).run(); return J({ ok: true });
+  }
+  if (what === 'forget') { const mine = (await db.prepare('SELECT q FROM votes WHERE id = ?').bind(id).all()).results; for (let i = 0; i < mine.length; i += 40) await db.batch(mine.slice(i, i + 40).flatMap((x) => [db.prepare('DELETE FROM votes WHERE q = ? AND id = ?').bind(x.q, id), count(db, x.q)])); countsAt = 0; await db.batch([db.prepare('DELETE FROM scores WHERE id = ?').bind(id), db.prepare('DELETE FROM reports WHERE id = ?').bind(id), db.prepare('DELETE FROM ideas WHERE id = ?').bind(id), db.prepare('DELETE FROM players WHERE id = ?').bind(id)]); return J({ ok: true }); }
   return J({ ok: false }, 404);
 };
 export default {

@@ -17,6 +17,7 @@ const TABLES = [
   "CREATE TABLE IF NOT EXISTS tally (q TEXT PRIMARY KEY, u INTEGER NOT NULL, d INTEGER NOT NULL, c INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS ideas (n INTEGER PRIMARY KEY, day INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, what TEXT NOT NULL, answer TEXT NOT NULL, year TEXT NOT NULL, more TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS ideas_by ON ideas (id, day)",
+  "CREATE TABLE IF NOT EXISTS counts (day INTEGER NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, k))",
   "CREATE TABLE IF NOT EXISTS reports (id TEXT NOT NULL, slug TEXT NOT NULL, PRIMARY KEY (id, slug))"
 ];
 let made = null;
@@ -26,6 +27,14 @@ const tables = (db) => made || (made = db.batch(TABLES.map((x) => db.prepare(x))
 const count = (db, q) => db.prepare('INSERT OR REPLACE INTO tally (q, u, d, c) SELECT ?1, COALESCE(SUM(v = 1), 0), COALESCE(SUM(v = -1), 0), COALESCE(SUM(c), 0) FROM votes WHERE q = ?1').bind(q);
 let counts = null, countsAt = 0;
 
+/* The totals, for whoever has the key. Only what the key scrambles to is here. */
+const STATS = 'd130771e48826bd1c2f766495d695fe6fa1cf2f72e8e45f16cd56057c8c17bce';
+const stats = async (u, db) => {
+  const k = u.searchParams.get('k') || '', got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k)))].map((x) => x.toString(16).padStart(2, '0')).join(''); if (got !== STATS) return J({ ok: false }, 404);
+  await tables(db); const rows = (await db.prepare('SELECT day, k, n FROM counts ORDER BY day DESC').all()).results, days = new Map(), sum = {}; rows.forEach((r) => { if (!days.has(r.day)) days.set(r.day, {}); days.get(r.day)[r.k] = r.n; sum[r.k] = (sum[r.k] || 0) + r.n; });
+  const f = (n) => (n || 0).toLocaleString('en-IE'), date = (d) => new Date(Date.parse(E.EPOCH) + (d - 1) * 864e5).toLocaleDateString('en-IE', { day: 'numeric', month: 'short', timeZone: 'UTC' }), tr = (h, o) => `<tr><th>${h}</th><td>${f(o.visit)}</td><td>${f(o.new)}</td><td>${f(o.play)}</td><td>${f(o.end)}</td></tr>`;
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>Keep your head: visits</title><style>body{margin:0 auto;max-width:560px;padding:24px 20px;background:#0c0a0f;color:#fffdf4;font:16px/24px ui-monospace,Menlo,monospace}h1{font-size:20px;font-weight:400}table{width:100%;border-collapse:collapse}th,td{padding:7px 0;text-align:right;font-weight:400}th:first-child{text-align:left}thead th{font-size:13px}tbody tr:first-child>*{color:#ffc53d;padding-bottom:16px}p{font-size:14px}</style><h1>Keep your head</h1><table><thead><tr><th></th><th>People</th><th>New</th><th>Plays</th><th>Finished</th></tr></thead><tbody>${tr('In all', sum)}${[...days].slice(0, 60).map(([d, o]) => tr(date(d), o)).join('')}</tbody></table><p>People are counted once a day on each device. New is their first time. This device is not counted now that you have opened this page.</p><script>try{localStorage.setItem('kyh1.mine','1')}catch(e){}</script></html>`, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+};
 const api = async (what, req, env) => {
   if (req.method !== 'POST') return J({ ok: false }, 405);
   const text = await req.text(); if (text.length > 3000) return J({ ok: false }, 413);
@@ -34,6 +43,7 @@ const api = async (what, req, env) => {
   const id = await hash(a.key), db = env.DB, day = (n) => int(n, Math.max(1, today() - 1), today());
   if (env.LIMIT) { const { success } = await env.LIMIT.limit({ key: id }); if (!success) return J({ ok: false, why: 'Slow down a little.' }, 429); }
   await tables(db);
+  if (what === 'count') { if (!['visit', 'play', 'end'].includes(a.k)) return J({ ok: false }, 400); const up = (k) => db.prepare('INSERT INTO counts (day, k, n) VALUES (?, ?, 1) ON CONFLICT (day, k) DO UPDATE SET n = n + 1').bind(today(), k); await db.batch(a.k === 'visit' && a.first ? [up('visit'), up('new')] : [up(a.k)]); return J({ ok: true }); }
   if (what === 'hello') { await db.prepare('SELECT 1').first(); return J({ ok: true, id }); }
   if (what === 'name') {
     const c = E.checkName(a.name); if (!c.ok) return J(c);
@@ -73,6 +83,7 @@ const api = async (what, req, env) => {
 export default {
   async fetch(req, env) {
     const u = new URL(req.url); if (u.hostname.startsWith('www.') || u.hostname.endsWith('keepyourhead.club') && u.protocol === 'http:') { u.protocol = 'https:'; u.hostname = u.hostname.replace(/^www\./, ''); return Response.redirect(u.href, 302); } if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    if (u.pathname === '/api/stats' && req.method === 'GET') try { return await stats(u, env.DB); } catch (e) { console.error(e); return J({ ok: false }, 500); }
     try { return await api(u.pathname.slice(5), req, env); } catch (e) { console.error(e); return J({ ok: false }, 500); }
   }
 };

@@ -11,6 +11,8 @@ const TABLES = [
   "CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS scores (day INTEGER NOT NULL, id TEXT NOT NULL, sort INTEGER NOT NULL, y INTEGER NOT NULL, p TEXT NOT NULL, l INTEGER NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY (day, id))",
   "CREATE INDEX IF NOT EXISTS by_sort ON scores (day, sort, id)",
+  /* day 0 is each player's best of any day, for the all time list. This fills it once, from the days before there was one. */
+  "INSERT OR IGNORE INTO scores (day, id, sort, y, p, l, ms) SELECT 0, id, sort, y, p, l, ms FROM (SELECT id, MIN(sort) AS sort, y, p, l, ms FROM scores WHERE day > 0 GROUP BY id) WHERE NOT EXISTS (SELECT 1 FROM scores WHERE day = 0)",
   "CREATE TABLE IF NOT EXISTS flags (q TEXT PRIMARY KEY, n INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS votes (q TEXT NOT NULL, id TEXT NOT NULL, v INTEGER NOT NULL, c INTEGER NOT NULL, PRIMARY KEY (q, id))",
   "CREATE INDEX IF NOT EXISTS votes_by ON votes (id)",
@@ -58,13 +60,14 @@ const api = async (what, req, env) => {
   if (what === 'score') {
     if (!day(a.n) || !goodRow(a.row)) return J({ ok: false }, 400); if (!await db.prepare('SELECT 1 FROM players WHERE id = ?').bind(id).first()) return J({ ok: false }); const r = a.row;
     const x = await db.prepare('INSERT OR IGNORE INTO scores (day, id, sort, y, p, l, ms) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(a.n, id, E.sortKey(r.y, r.l, r.ms), r.y, r.p, r.l, r.ms).run();     // the first result of the day stands
+    if (x.meta.changes) await db.prepare('INSERT INTO scores (day, id, sort, y, p, l, ms) VALUES (0, ?, ?, ?, ?, ?, ?) ON CONFLICT (day, id) DO UPDATE SET sort = excluded.sort, y = excluded.y, p = excluded.p, l = excluded.l, ms = excluded.ms WHERE excluded.sort < scores.sort').bind(id, E.sortKey(r.y, r.l, r.ms), r.y, r.p, r.l, r.ms).run();     // and their best of any day
     return J({ ok: true, already: !x.meta.changes });
   }
   if (what === 'mine') { if (!day(a.n)) return J({ ok: true, row: null }); const r = await db.prepare('SELECT y, p, l, ms FROM scores WHERE day = ? AND id = ?').bind(a.n, id).first(); return J({ ok: true, row: r ? { ...r, b: [] } : null }); }
   if (what === 'board') {
-    if (!day(a.n)) return J({ ok: true, id, rows: [], total: 0, rank: 1 });
-    const base = 'SELECT s.id, p.name, s.y, s.p, s.l, s.ms, s.sort FROM scores s JOIN players p ON p.id = s.id WHERE s.day = ?1 AND p.hidden = 0', own = await db.prepare('SELECT sort FROM scores WHERE day = ? AND id = ?').bind(a.n, id).first(), sort = own ? own.sort : int(a.y, -60000, 2026) && int(a.l, 0, 3) && int(a.ms, 0, 9999999) ? E.sortKey(a.y, a.l, a.ms) : null;
-    const jobs = [db.prepare(base + ' ORDER BY s.sort, s.id LIMIT 10').bind(a.n), db.prepare('SELECT COUNT(*) AS n FROM scores s JOIN players p ON p.id = s.id WHERE s.day = ? AND p.hidden = 0').bind(a.n)];
+    if (a.n !== 0 && !day(a.n)) return J({ ok: true, id, rows: [], total: 0, rank: 1 });
+    const base = 'SELECT s.id, p.name, s.y, s.p, s.l, s.ms, s.sort FROM scores s JOIN players p ON p.id = s.id WHERE s.day = ?1 AND p.hidden = 0', own = await db.prepare('SELECT sort FROM scores WHERE day = ? AND id = ?').bind(a.n, id).first(), sort = own ? own.sort : int(a.y, -60000, 2101) && int(a.l, 0, 3) && int(a.ms, 0, 9999999) ? E.sortKey(a.y, a.l, a.ms) : null;
+    const jobs = [db.prepare(base + ' ORDER BY s.sort, s.id LIMIT ' + (a.full === true ? 100 : 10)).bind(a.n), db.prepare('SELECT COUNT(*) AS n FROM scores s JOIN players p ON p.id = s.id WHERE s.day = ? AND p.hidden = 0').bind(a.n)];
     if (sort != null) jobs.push(db.prepare(base + ' AND s.sort < ?2 ORDER BY s.sort DESC, s.id DESC LIMIT 2').bind(a.n, sort), db.prepare(base + ' AND s.sort >= ?2 ORDER BY s.sort, s.id LIMIT 3').bind(a.n, sort), db.prepare('SELECT COUNT(*) AS n FROM scores s JOIN players p ON p.id = s.id WHERE s.day = ? AND p.hidden = 0 AND s.sort < ?').bind(a.n, sort));
     const r = await db.batch(jobs), rank = sort != null ? r[4].results[0].n + 1 : 1, out = new Map(); r[0].results.forEach((x, i) => out.set(x.id, { ...x, rank: i + 1 })); if (sort != null) { r[2].results.forEach((x, i) => { if (!out.has(x.id)) out.set(x.id, { ...x, rank: rank - 1 - i }); }); r[3].results.forEach((x, i) => { if (!out.has(x.id)) out.set(x.id, { ...x, rank: rank + i }); }); }
     return J({ ok: true, id, total: r[1].results[0].n, rank, rows: [...out.values()].map(({ sort, ...x }) => x) });

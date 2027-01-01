@@ -11,7 +11,7 @@ const TABLES = [
   "CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS scores (day INTEGER NOT NULL, id TEXT NOT NULL, sort INTEGER NOT NULL, y INTEGER NOT NULL, p TEXT NOT NULL, l INTEGER NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY (day, id))",
   "CREATE INDEX IF NOT EXISTS by_sort ON scores (day, sort, id)",
-  /* day 0 is each player's best of any day, for the all time list. This fills it once, from the days before there was one. */
+  /* day 0 is each player's best of any game, for the all time list. This fills it once, from the days before there was one. */
   "INSERT OR IGNORE INTO scores (day, id, sort, y, p, l, ms) SELECT 0, id, sort, y, p, l, ms FROM (SELECT id, MIN(sort) AS sort, y, p, l, ms FROM scores WHERE day > 0 GROUP BY id) WHERE NOT EXISTS (SELECT 1 FROM scores WHERE day = 0)",
   "CREATE TABLE IF NOT EXISTS flags (q TEXT PRIMARY KEY, n INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS votes (q TEXT NOT NULL, id TEXT NOT NULL, v INTEGER NOT NULL, c INTEGER NOT NULL, PRIMARY KEY (q, id))",
@@ -62,8 +62,9 @@ const api = async (what, req, env) => {
     return J({ ok: true, name: c.name, key: c.key });
   }
   if (what === 'score') {
-    if (!day(a.n) || !goodRow(a.row)) return J({ ok: false }, 400); if (!await db.prepare('SELECT 1 FROM players WHERE id = ?').bind(id).first()) return J({ ok: false }); const r = a.row;
-    const x = await db.prepare('INSERT OR IGNORE INTO scores (day, id, sort, y, p, l, ms) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(a.n, id, E.sortKey(r.y, r.l, r.ms), r.y, r.p, r.l, r.ms).run();     // the first result of the day stands
+    if (a.n !== 0 && !day(a.n) || !goodRow(a.row)) return J({ ok: false }, 400); if (!await db.prepare('SELECT 1 FROM players WHERE id = ?').bind(id).first()) return J({ ok: false }); const r = a.row;
+    /* 0 is a game after the first of the day: it can be somebody's best of any day, and nothing else */
+    const x = a.n === 0 ? { meta: { changes: 1 } } : await db.prepare('INSERT OR IGNORE INTO scores (day, id, sort, y, p, l, ms) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(a.n, id, E.sortKey(r.y, r.l, r.ms), r.y, r.p, r.l, r.ms).run();     // the first result of the day stands
     if (x.meta.changes) await db.prepare('INSERT INTO scores (day, id, sort, y, p, l, ms) VALUES (0, ?, ?, ?, ?, ?, ?) ON CONFLICT (day, id) DO UPDATE SET sort = excluded.sort, y = excluded.y, p = excluded.p, l = excluded.l, ms = excluded.ms WHERE excluded.sort < scores.sort').bind(id, E.sortKey(r.y, r.l, r.ms), r.y, r.p, r.l, r.ms).run();     // and their best of any day
     return J({ ok: true, already: !x.meta.changes });
   }

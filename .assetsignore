@@ -1,0 +1,16 @@
+.git
+.gitignore
+.nojekyll
+.assetsignore
+.wrangler
+node_modules
+docs
+README.md
+CNAME
+package.json
+package-lock.json
+bun.lock
+bun.lockb
+wrangler.jsonc
+worker.js
+engine.js

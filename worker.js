@@ -1,4 +1,4 @@
-/* Keep your head: the high scores. Answers kyh.robertfarrelly.com/api. The game itself is on GitHub Pages. Its tables make themselves. */
+/* Keep your head: serves the game at keepyourhead.club, and the high scores at /api there and at kyh.robertfarrelly.com, where GitHub Pages serves the game. Its tables make themselves. */
 import './engine.js';
 const E = globalThis.KYH.E;
 const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
@@ -72,7 +72,7 @@ const api = async (what, req, env) => {
 };
 export default {
   async fetch(req, env) {
-    const u = new URL(req.url); if (!u.pathname.startsWith('/api/')) return J({ ok: false }, 404);
+    const u = new URL(req.url); if (u.hostname.startsWith('www.')) { u.hostname = u.hostname.slice(4); return Response.redirect(u.href, 302); } if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(u.pathname.slice(5), req, env); } catch (e) { console.error(e); return J({ ok: false }, 500); }
   }
 };

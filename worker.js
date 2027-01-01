@@ -94,7 +94,7 @@ const api = async (what, req, env) => {
 };
 export default {
   async fetch(req, env) {
-    const u = new URL(req.url); if (u.hostname.startsWith('www.') || u.hostname.endsWith('keepyourhead.club') && u.protocol === 'http:') { u.protocol = 'https:'; u.hostname = u.hostname.replace(/^www\./, ''); return Response.redirect(u.href, 302); } if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    const u = new URL(req.url); if (u.hostname.startsWith('www.') || u.hostname.endsWith('keepyourhead.club') && u.protocol === 'http:') { u.protocol = 'https:'; u.hostname = u.hostname.replace(/^www\./, ''); return Response.redirect(u.href, 302); } if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(/^\/(scores(\/top-100)?(\/all-time)?|cards|q\/[a-z0-9-]+\/\d+)\/?$/.test(u.pathname) ? new Request(new URL('/', u), req) : req);     // the pages with an address of their own are the same page: the game reads which
     if (u.pathname === '/api/stats' && req.method === 'GET') try { return await stats(u, env.DB); } catch (e) { console.error(e); return J({ ok: false }, 500); }
     try { return await api(u.pathname.slice(5), req, env); } catch (e) { console.error(e); return J({ ok: false }, 500); }
   }

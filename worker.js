@@ -72,7 +72,7 @@ const api = async (what, req, env) => {
 };
 export default {
   async fetch(req, env) {
-    const u = new URL(req.url); if (u.hostname.startsWith('www.')) { u.hostname = u.hostname.slice(4); return Response.redirect(u.href, 302); } if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    const u = new URL(req.url); if (u.hostname.startsWith('www.') || u.hostname.endsWith('keepyourhead.club') && u.protocol === 'http:') { u.protocol = 'https:'; u.hostname = u.hostname.replace(/^www\./, ''); return Response.redirect(u.href, 302); } if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(u.pathname.slice(5), req, env); } catch (e) { console.error(e); return J({ ok: false }, 500); }
   }
 };
